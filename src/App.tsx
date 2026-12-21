@@ -86,9 +86,16 @@ export function App() {
     }, 2400);
   }, []);
 
-  // Deploy into a mission
+  // Deploy into a mission (deep-clones emitters so randomized positions stay fresh every run)
   const startMission = useCallback((mission: MissionConfig) => {
-    setActiveMission(mission);
+    const clonedMission: MissionConfig = {
+      ...mission,
+      emitters: mission.emitters.map((e) => ({
+        ...e,
+        position: { ...e.position },
+      })),
+    };
+    setActiveMission(clonedMission);
     setSelectedMissionId(mission.id);
     const initRx: ReceiverState = {
       centerFreqMHz: mission.initialCenterMHz,
@@ -436,7 +443,7 @@ export function App() {
                 whiteSpace: 'nowrap',
               }}
             >
-              <Compass size={13} /> Click 3D view for Mouse Look • <span className="kbd">WASD</span> Walk • <span className="kbd">ESC</span> Cursor
+              <Compass size={13} /> Click or Drag to Look • <span className="kbd">WASD</span> Move • <span className="kbd">←</span><span className="kbd">→</span> Turn • <span className="kbd">X</span> 180°
             </div>
           )}
 

@@ -240,6 +240,10 @@ export class EWSceneController {
   }
 
   private handleKeyDown(e: KeyboardEvent) {
+    if (e.code === 'KeyX' && !this.keys.has('KeyX') && !this.aarMode) {
+      // Quick 180° turn-around to check back-lobes / reflections behind you
+      this.yaw += Math.PI;
+    }
     this.keys.add(e.code);
   }
 
@@ -387,13 +391,15 @@ export class EWSceneController {
     let moveRight = 0;
     if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) moveForward += 1;
     if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) moveForward -= 1;
-    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) moveRight += 1;
-    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) moveRight -= 1;
+    if (this.keys.has('KeyD')) moveRight += 1;
+    if (this.keys.has('KeyA')) moveRight -= 1;
 
-    // Allow keyboard look fallback when pointer is not locked
-    if (!this.pointerLocked) {
-      if (this.keys.has('KeyJ')) this.yaw += dt * 1.8;
-      if (this.keys.has('KeyL')) this.yaw -= dt * 1.8;
+    // Smooth keyboard turning with Left/Right Arrow keys (and J/L)
+    if (this.keys.has('ArrowLeft') || this.keys.has('KeyJ')) {
+      this.yaw += dt * 2.1;
+    }
+    if (this.keys.has('ArrowRight') || this.keys.has('KeyL')) {
+      this.yaw -= dt * 2.1;
     }
 
     const isSprinting = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');

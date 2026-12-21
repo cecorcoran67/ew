@@ -345,52 +345,184 @@ export function createAsphaltPBRMaps(repeat = 18): {
 
 export function createGlassFacadeTexture(tint = '#1b3146'): {
   map: THREE.CanvasTexture;
+  normalMap: THREE.CanvasTexture;
   roughnessMap: THREE.CanvasTexture;
 } {
   const [canvas, ctx] = createCanvas(512);
+  const [hCanvas, hCtx] = createCanvas(512);
   const [rCanvas, rCtx] = createCanvas(512);
 
-  ctx.fillStyle = '#181c22';
+  // Dark anodized aluminum curtain-wall frame (raised in heightmap)
+  ctx.fillStyle = '#1b212a';
   ctx.fillRect(0, 0, 512, 512);
-  rCtx.fillStyle = '#b0b0b0';
+  hCtx.fillStyle = '#e0e0e0';
+  hCtx.fillRect(0, 0, 512, 512);
+  rCtx.fillStyle = '#7c7c7c';
   rCtx.fillRect(0, 0, 512, 512);
 
   const cols = 8;
-  const rows = 12;
+  const rows = 10;
   const cw = 512 / cols;
   const ch = 512 / rows;
 
   for (let r = 0; r < rows; r++) {
+    // Horizontal spandrel slab band between floors
+    ctx.fillStyle = '#242c38';
+    ctx.fillRect(0, r * ch, 512, 10);
+    hCtx.fillStyle = '#ffffff';
+    hCtx.fillRect(0, r * ch, 512, 10);
+
     for (let c = 0; c < cols; c++) {
       const lit = Math.random();
       const x = c * cw + 4;
-      const y = r * ch + 4;
+      const y = r * ch + 11;
       const w = cw - 8;
-      const h = ch - 8;
+      const h = ch - 15;
 
-      if (lit > 0.78) {
-        ctx.fillStyle = `rgba(255, 214, 150, ${0.28 + Math.random() * 0.35})`;
-      } else if (lit > 0.62) {
-        ctx.fillStyle = `rgba(145, 205, 245, ${0.22 + Math.random() * 0.25})`;
+      if (lit > 0.8) {
+        // Warm lit interior office with subtle ceiling light gradient
+        const g = ctx.createLinearGradient(x, y, x, y + h);
+        g.addColorStop(0, 'rgba(255, 224, 165, 0.72)');
+        g.addColorStop(0.55, 'rgba(235, 182, 115, 0.42)');
+        g.addColorStop(1, 'rgba(65, 58, 52, 0.55)');
+        ctx.fillStyle = g;
+      } else if (lit > 0.64) {
+        // Cool fluorescent / monitor office glow
+        const g = ctx.createLinearGradient(x, y, x, y + h);
+        g.addColorStop(0, 'rgba(165, 218, 255, 0.52)');
+        g.addColorStop(1, 'rgba(24, 48, 72, 0.65)');
+        ctx.fillStyle = g;
       } else {
         ctx.fillStyle = tint;
       }
       ctx.fillRect(x, y, w, h);
 
+      // Venetian blinds / interior depth hint on some windows
+      if (Math.random() > 0.55) {
+        ctx.fillStyle = 'rgba(10, 16, 24, 0.25)';
+        ctx.fillRect(x, y, w, h * (0.25 + Math.random() * 0.35));
+      }
+
+      // Diagonal glass sky reflection streak
       const grad = ctx.createLinearGradient(x, y, x + w, y + h);
-      grad.addColorStop(0, 'rgba(180,225,255,0.22)');
-      grad.addColorStop(0.5, 'rgba(255,255,255,0.03)');
-      grad.addColorStop(1, 'rgba(10,20,35,0.35)');
+      grad.addColorStop(0, 'rgba(205, 232, 255, 0.24)');
+      grad.addColorStop(0.45, 'rgba(255, 255, 255, 0.04)');
+      grad.addColorStop(1, 'rgba(10, 18, 32, 0.35)');
       ctx.fillStyle = grad;
       ctx.fillRect(x, y, w, h);
 
-      rCtx.fillStyle = '#1d1d1d';
+      // Glass sits recessed in heightmap and is mirror-smooth in roughnessMap
+      hCtx.fillStyle = '#383838';
+      hCtx.fillRect(x, y, w, h);
+      rCtx.fillStyle = '#181818';
       rCtx.fillRect(x, y, w, h);
     }
   }
 
   return {
-    map: toTexture(canvas, 1, 2),
+    map: toTexture(canvas, 1, 2, true),
+    normalMap: heightCanvasToNormalMap(hCanvas, 2.6, 1, 2),
+    roughnessMap: toTexture(rCanvas, 1, 2, false),
+  };
+}
+
+/**
+ * Architectural precast limestone / brick office facade with recessed punched windows.
+ */
+export function createMasonryOfficePBRMaps(
+  wallHex = '#7c766e',
+  isBrick = false
+): {
+  map: THREE.CanvasTexture;
+  normalMap: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+} {
+  const [canvas, ctx] = createCanvas(512);
+  const [hCanvas, hCtx] = createCanvas(512);
+  const [rCanvas, rCtx] = createCanvas(512);
+
+  ctx.fillStyle = wallHex;
+  ctx.fillRect(0, 0, 512, 512);
+  hCtx.fillStyle = '#d8d8d8';
+  hCtx.fillRect(0, 0, 512, 512);
+  rCtx.fillStyle = '#e0e0e0';
+  rCtx.fillRect(0, 0, 512, 512);
+
+  if (isBrick) {
+    // Running-bond brick courses
+    const bh = 12;
+    const bw = 28;
+    for (let row = 0; row < 512 / bh; row++) {
+      const offset = (row % 2) * (bw / 2);
+      for (let col = -1; col < 512 / bw + 1; col++) {
+        const bx = col * bw + offset;
+        const by = row * bh;
+        const delta = Math.floor((Math.random() - 0.5) * 26);
+        ctx.fillStyle = `rgba(${132 + delta}, ${72 + delta * 0.5}, ${58 + delta * 0.4}, 0.85)`;
+        ctx.fillRect(bx + 1, by + 1, bw - 2, bh - 2);
+        hCtx.fillStyle = '#e8e8e8';
+        hCtx.fillRect(bx + 1, by + 1, bw - 2, bh - 2);
+      }
+    }
+  } else {
+    // Precast stone grain & panel seams
+    for (let i = 0; i < 8000; i++) {
+      const v = 95 + Math.floor(Math.random() * 45);
+      ctx.fillStyle = `rgba(${v},${v - 2},${v - 6},0.28)`;
+      ctx.fillRect(Math.random() * 512, Math.random() * 512, 2, 2);
+    }
+  }
+
+  // Punched architectural windows with protruding concrete sills
+  const cols = 6;
+  const rows = 8;
+  const cw = 512 / cols;
+  const ch = 512 / rows;
+
+  for (let r = 0; r < rows; r++) {
+    // Floor cornice seam
+    ctx.fillStyle = 'rgba(30, 32, 36, 0.35)';
+    ctx.fillRect(0, r * ch, 512, 4);
+    hCtx.fillStyle = '#ffffff';
+    hCtx.fillRect(0, r * ch + 4, 512, 5);
+
+    for (let c = 0; c < cols; c++) {
+      const x = c * cw + 12;
+      const y = r * ch + 14;
+      const w = cw - 24;
+      const h = ch - 24;
+
+      // Dark metal frame
+      ctx.fillStyle = '#1f242c';
+      ctx.fillRect(x - 2, y - 2, w + 4, h + 4);
+
+      const lit = Math.random();
+      if (lit > 0.75) {
+        ctx.fillStyle = 'rgba(255, 212, 145, 0.65)';
+      } else if (lit > 0.58) {
+        ctx.fillStyle = 'rgba(145, 195, 235, 0.45)';
+      } else {
+        ctx.fillStyle = '#1b2b3b';
+      }
+      ctx.fillRect(x, y, w, h);
+
+      // Protruding sill below window
+      ctx.fillStyle = '#9ca3af';
+      ctx.fillRect(x - 4, y + h + 1, w + 8, 5);
+      hCtx.fillStyle = '#ffffff';
+      hCtx.fillRect(x - 4, y + h + 1, w + 8, 5);
+
+      // Deep recessed glass in heightmap & glossy in roughnessMap
+      hCtx.fillStyle = '#202020';
+      hCtx.fillRect(x, y, w, h);
+      rCtx.fillStyle = '#1c1c1c';
+      rCtx.fillRect(x, y, w, h);
+    }
+  }
+
+  return {
+    map: toTexture(canvas, 1, 2, true),
+    normalMap: heightCanvasToNormalMap(hCanvas, 2.8, 1, 2),
     roughnessMap: toTexture(rCanvas, 1, 2, false),
   };
 }

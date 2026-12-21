@@ -7,6 +7,7 @@ import {
   createConcretePBRMaps,
   createCorrugatedMetalTexture,
   createGlassFacadeTexture,
+  createMasonryOfficePBRMaps,
   createRockPBRMaps,
   createSkyDome,
   createTerrainPBRMaps,
@@ -200,6 +201,55 @@ function buildTargetEmitterProp(
   return { group, ledMat, waveRing };
 }
 
+/**
+ * Pick a randomized, collision-free position for the target emitter that is
+ * guaranteed to be far from the player's spawn position (>= minSpawnDistM).
+ */
+function pickRandomTargetPosition(
+  mission: MissionConfig,
+  obstacles: ObstacleBox[],
+  minSpawnDistM = 42
+): { x: number; z: number } {
+  const limit = mission.mapBounds - 10;
+  const clearance = 2.6;
+
+  for (let attempt = 0; attempt < 250; attempt++) {
+    const x = (Math.random() * 2 - 1) * limit;
+    const z = (Math.random() * 2 - 1) * limit;
+
+    // Never super close to player's initial spawn
+    const distFromSpawn = Math.hypot(x - mission.spawnPos.x, z - mission.spawnPos.z);
+    if (distFromSpawn < minSpawnDistM) continue;
+
+    // Keep clear of Pine Ridge lookout deck & Port Ironclad transformer substation
+    if (mission.environmentId === 'pine-ridge' && Math.hypot(x - 2, z - 2) < 10) continue;
+    if (mission.environmentId === 'port-ironclad' && Math.hypot(x - 18, z + 24) < 9) continue;
+
+    // Ensure not inside or clipping any solid obstacle (buildings, containers, rocks)
+    let blocked = false;
+    for (let i = 0; i < obstacles.length; i++) {
+      const b = obstacles[i];
+      if (b.material === 'foliage') continue;
+      if (
+        x >= b.minX - clearance &&
+        x <= b.maxX + clearance &&
+        z >= b.minZ - clearance &&
+        z <= b.maxZ + clearance
+      ) {
+        blocked = true;
+        break;
+      }
+    }
+    if (!blocked) {
+      return { x: +x.toFixed(1), z: +z.toFixed(1) };
+    }
+  }
+
+  // Fallback to default mission target position if all attempts fail
+  const fallback = mission.emitters.find((e) => e.isTarget)!;
+  return { x: fallback.position.x, z: fallback.position.z };
+}
+
 export function buildEnvironment(
   scene: THREE.Scene,
   mission: MissionConfig
@@ -209,17 +259,28 @@ export function buildEnvironment(
   const terrainHeightFn = (x: number, z: number) => getTerrainHeight(envId, x, z);
   let updateDynamic: ((dt: number, elapsedSec: number) => void) | undefined;
 
+  const targetEmitter = mission.emitters.find((e) => e.isTarget)!;
+
   if (envId === 'pine-ridge') {
-    updateDynamic = buildPineRidge(scene, obstacles, terrainHeightFn);
+    // Randomize Pine Ridge target first so trees leave a natural clearing around it
+    const pos = pickRandomTargetPosition(mission, obstacles, 44);
+    targetEmitter.position.x = pos.x;
+    targetEmitter.position.z = pos.z;
+    updateDynamic = buildPineRidge(scene, obstacles, terrainHeightFn, targetEmitter.position);
   } else if (envId === 'urban-canyon') {
     buildUrbanCanyon(scene, obstacles);
+    const pos = pickRandomTargetPosition(mission, obstacles, 42);
+    targetEmitter.position.x = pos.x;
+    targetEmitter.position.z = pos.z;
   } else {
     updateDynamic = buildPortIronclad(scene, obstacles);
+    const pos = pickRandomTargetPosition(mission, obstacles, 42);
+    targetEmitter.position.x = pos.x;
+    targetEmitter.position.z = pos.z;
   }
 
-  const targetEmitter = mission.emitters.find((e) => e.isTarget)!;
   const ty = terrainHeightFn(targetEmitter.position.x, targetEmitter.position.z);
-  targetEmitter.position.y = Math.max(targetEmitter.position.y, ty + 0.05);
+  targetEmitter.position.y = ty + 0.05;
 
   const { group, ledMat, waveRing } = buildTargetEmitterProp(
     targetEmitter.position,
@@ -240,7 +301,8 @@ export function buildEnvironment(
 function buildPineRidge(
   scene: THREE.Scene,
   obstacles: ObstacleBox[],
-  heightFn: (x: number, z: number) => number
+  heightFn: (x: number, z: number) => number,
+  targetPos: Vec3
 ): (dt: number, elapsedSec: number) => void {
   const rand = mulberry32(101);
   scene.fog = new THREE.FogExp2(0xa7c0d2, 0.0058);
@@ -466,6 +528,8 @@ function buildPineRidge(
     { x: -28, z: -26, s: 3.6 },
   ];
   rockPositions.forEach((rp, idx) => {
+    // Avoid spawning a huge boulder right on top of the randomized target
+    if (Math.hypot(rp.x - targetPos.x, rp.z - targetPos.z) < rp.s + 3.2) return;
     const ry = heightFn(rp.x, rp.z);
     const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(rp.s, 2), rockMat);
     rock.position.set(rp.x, ry + rp.s * 0.35, rp.z);
@@ -518,9 +582,9 @@ function buildPineRidge(
   for (let i = 0; i < 118; i++) {
     const x = (rand() - 0.5) * 144;
     const z = (rand() - 0.5) * 144;
-    // Keep spawn, target, lookout deck, and dirt trail clear
+    // Keep spawn, randomized target, lookout deck, and dirt trail clear
     if (Math.hypot(x + 42, z - 42) < 8.0) continue;
-    if (Math.hypot(x - 34, z + 28) < 6.0) continue;
+    if (Math.hypot(x - targetPos.x, z - targetPos.z) < 6.0) continue;
     if (Math.hypot(x - 2, z - 2) < 7.0) continue;
     if (getPineTrailDistance(x, z) < 4.2) continue;
 
@@ -698,20 +762,42 @@ function buildUrbanCanyon(scene: THREE.Scene, obstacles: ObstacleBox[]) {
   }
 
   const glass1 = createGlassFacadeTexture('#1b3a54');
-  const glass2 = createGlassFacadeTexture('#22354a');
-  const concretePBR = createConcretePBRMaps(2, 3);
+  const glass2 = createGlassFacadeTexture('#203347');
+  const limestone = createMasonryOfficePBRMaps('#827d75', false);
+  const brick = createMasonryOfficePBRMaps('#7d4638', true);
+  const concretePBR = createConcretePBRMaps(2, 2);
 
   const glassMat1 = new THREE.MeshStandardMaterial({
     map: glass1.map,
+    normalMap: glass1.normalMap,
+    normalScale: new THREE.Vector2(1.1, 1.1),
     roughnessMap: glass1.roughnessMap,
     metalness: 0.72,
-    roughness: 0.22,
+    roughness: 0.25,
   });
   const glassMat2 = new THREE.MeshStandardMaterial({
     map: glass2.map,
+    normalMap: glass2.normalMap,
+    normalScale: new THREE.Vector2(1.1, 1.1),
     roughnessMap: glass2.roughnessMap,
     metalness: 0.76,
-    roughness: 0.2,
+    roughness: 0.22,
+  });
+  const limestoneMat = new THREE.MeshStandardMaterial({
+    map: limestone.map,
+    normalMap: limestone.normalMap,
+    normalScale: new THREE.Vector2(1.2, 1.2),
+    roughnessMap: limestone.roughnessMap,
+    roughness: 0.82,
+    metalness: 0.14,
+  });
+  const brickMat = new THREE.MeshStandardMaterial({
+    map: brick.map,
+    normalMap: brick.normalMap,
+    normalScale: new THREE.Vector2(1.3, 1.3),
+    roughnessMap: brick.roughnessMap,
+    roughness: 0.88,
+    metalness: 0.08,
   });
   const concreteMat = new THREE.MeshStandardMaterial({
     map: concretePBR.map,
@@ -720,6 +806,33 @@ function buildUrbanCanyon(scene: THREE.Scene, obstacles: ObstacleBox[]) {
     roughness: 0.85,
     metalness: 0.1,
   });
+  const darkStoneMat = new THREE.MeshStandardMaterial({
+    color: 0x262b33,
+    roughness: 0.65,
+    metalness: 0.25,
+  });
+  const trimMetalMat = new THREE.MeshStandardMaterial({
+    color: 0x3b4452,
+    roughness: 0.4,
+    metalness: 0.75,
+  });
+  const lobbyGlowMat = new THREE.MeshStandardMaterial({
+    color: 0xffd79e,
+    emissive: 0xffb357,
+    emissiveIntensity: 0.65,
+    roughness: 0.2,
+    metalness: 0.4,
+  });
+  const hvacMat = new THREE.MeshStandardMaterial({
+    color: 0x525c69,
+    metalness: 0.55,
+    roughness: 0.48,
+  });
+  const aviationRedMat = new THREE.MeshStandardMaterial({
+    color: 0xff2a2a,
+    emissive: 0xff1e1e,
+    emissiveIntensity: 3.0,
+  });
 
   const buildings: Array<{
     x: number;
@@ -727,54 +840,245 @@ function buildUrbanCanyon(scene: THREE.Scene, obstacles: ObstacleBox[]) {
     w: number;
     d: number;
     h: number;
-    glass: boolean;
+    style: 'glass1' | 'glass2' | 'limestone' | 'brick';
+    setback: boolean;
+    hasSpire?: boolean;
   }> = [
-    { x: -24, z: 24, w: 18, d: 18, h: 34, glass: true },
-    { x: 24, z: 24, w: 18, d: 18, h: 28, glass: false },
-    { x: -26, z: -4, w: 16, d: 16, h: 42, glass: true },
-    { x: 24, z: -4, w: 18, d: 16, h: 48, glass: true },
-    { x: -46, z: -26, w: 16, d: 18, h: 30, glass: false },
-    { x: -4, z: -36, w: 18, d: 14, h: 38, glass: true },
-    { x: 26, z: -34, w: 18, d: 18, h: 32, glass: true },
-    { x: -48, z: 20, w: 14, d: 20, h: 24, glass: false },
-    { x: 48, z: 18, w: 14, d: 22, h: 26, glass: true },
-    { x: 48, z: -18, w: 14, d: 18, h: 35, glass: false },
-    { x: -48, z: -2, w: 14, d: 14, h: 28, glass: true },
+    { x: -24, z: 24, w: 18, d: 18, h: 36, style: 'glass1', setback: true },
+    { x: 24, z: 24, w: 18, d: 18, h: 26, style: 'brick', setback: false },
+    { x: -26, z: -4, w: 16, d: 16, h: 44, style: 'glass2', setback: true, hasSpire: true },
+    { x: 24, z: -4, w: 18, d: 16, h: 50, style: 'glass1', setback: true, hasSpire: true },
+    { x: -46, z: -26, w: 16, d: 18, h: 28, style: 'limestone', setback: false },
+    { x: -4, z: -36, w: 18, d: 14, h: 40, style: 'glass2', setback: true },
+    { x: 26, z: -34, w: 18, d: 18, h: 32, style: 'limestone', setback: true },
+    { x: -48, z: 20, w: 14, d: 20, h: 22, style: 'brick', setback: false },
+    { x: 48, z: 18, w: 14, d: 22, h: 28, style: 'glass1', setback: true },
+    { x: 48, z: -18, w: 14, d: 18, h: 34, style: 'limestone', setback: true },
+    { x: -48, z: -2, w: 14, d: 14, h: 30, style: 'glass2', setback: false },
   ];
 
-  const hvacMat = new THREE.MeshStandardMaterial({ color: 0x4b5563, metalness: 0.55, roughness: 0.5 });
-
   buildings.forEach((b, idx) => {
-    const mat = b.glass ? (idx % 2 === 0 ? glassMat1 : glassMat2) : concreteMat;
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h, b.d), mat);
-    mesh.position.set(b.x, b.h / 2, b.z);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    scene.add(mesh);
+    const isGlass = b.style === 'glass1' || b.style === 'glass2';
+    const facadeMat =
+      b.style === 'glass1'
+        ? glassMat1
+        : b.style === 'glass2'
+        ? glassMat2
+        : b.style === 'limestone'
+        ? limestoneMat
+        : brickMat;
 
-    // Rooftop parapet trim + HVAC unit
-    const hvac = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.35, 2.2, b.d * 0.3), hvacMat);
-    hvac.position.set(b.x + 1.5, b.h + 1.1, b.z - 1.2);
-    scene.add(hvac);
+    const group = new THREE.Group();
+    group.position.set(b.x, 0, b.z);
 
-    // Raised concrete sidewalk
-    const curb = new THREE.Mesh(new THREE.BoxGeometry(b.w + 3.6, 0.28, b.d + 3.6), concreteMat);
-    curb.position.set(b.x, 0.14, b.z);
+    // 1. Raised concrete sidewalk plinth
+    const curb = new THREE.Mesh(
+      new THREE.BoxGeometry(b.w + 3.8, 0.28, b.d + 3.8),
+      concreteMat
+    );
+    curb.position.y = 0.14;
     curb.receiveShadow = true;
-    scene.add(curb);
+    group.add(curb);
+
+    // 2. Architectural Ground-Floor Lobby / Retail Podium (height 4.4m)
+    const podiumH = 4.4;
+    const podium = new THREE.Mesh(
+      new THREE.BoxGeometry(b.w + 0.35, podiumH, b.d + 0.35),
+      darkStoneMat
+    );
+    podium.position.y = 0.28 + podiumH / 2;
+    podium.castShadow = true;
+    podium.receiveShadow = true;
+    group.add(podium);
+
+    // Warm glowing ground-floor storefront glass band
+    const storefront = new THREE.Mesh(
+      new THREE.BoxGeometry(b.w + 0.42, 2.5, b.d - 2.6),
+      lobbyGlowMat
+    );
+    storefront.position.y = 1.9;
+    group.add(storefront);
+
+    const storefrontCross = new THREE.Mesh(
+      new THREE.BoxGeometry(b.w - 2.6, 2.5, b.d + 0.42),
+      lobbyGlowMat
+    );
+    storefrontCross.position.y = 1.9;
+    group.add(storefrontCross);
+
+    // Entrance canopy / marquee facing main boulevard (toward x=0)
+    const canopySide = b.x < 0 ? 1 : -1;
+    const canopy = new THREE.Mesh(
+      new THREE.BoxGeometry(2.0, 0.26, Math.min(7.5, b.d * 0.45)),
+      trimMetalMat
+    );
+    canopy.position.set(canopySide * (b.w / 2 + 0.9), 3.7, 0);
+    canopy.castShadow = true;
+    group.add(canopy);
+
+    // Protruding podium cornice ledge
+    const podiumLedge = new THREE.Mesh(
+      new THREE.BoxGeometry(b.w + 0.9, 0.42, b.d + 0.9),
+      trimMetalMat
+    );
+    podiumLedge.position.y = 0.28 + podiumH;
+    podiumLedge.castShadow = true;
+    group.add(podiumLedge);
+
+    // 3. Main Tower Shaft (+ Architectural Upper Setback on tall buildings!)
+    const lowerH = b.setback ? (b.h - podiumH) * 0.64 : b.h - podiumH;
+    const lowerShaft = new THREE.Mesh(
+      new THREE.BoxGeometry(b.w, lowerH, b.d),
+      facadeMat
+    );
+    lowerShaft.position.y = 0.28 + podiumH + lowerH / 2;
+    lowerShaft.castShadow = true;
+    lowerShaft.receiveShadow = true;
+    group.add(lowerShaft);
+
+    // 3D Structural Corner Pilasters for crisp silhouette depth
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const pilaster = new THREE.Mesh(
+          new THREE.BoxGeometry(0.75, lowerH + 0.2, 0.75),
+          isGlass ? trimMetalMat : darkStoneMat
+        );
+        pilaster.position.set(
+          sx * (b.w / 2 - 0.15),
+          0.28 + podiumH + lowerH / 2,
+          sz * (b.d / 2 - 0.15)
+        );
+        group.add(pilaster);
+      }
+    }
+
+    // Mid-tower cornice band
+    const midLedge = new THREE.Mesh(
+      new THREE.BoxGeometry(b.w + 0.65, 0.45, b.d + 0.65),
+      trimMetalMat
+    );
+    midLedge.position.y = 0.28 + podiumH + lowerH;
+    group.add(midLedge);
+
+    let topW = b.w;
+    let topD = b.d;
+    let roofY = 0.28 + podiumH + lowerH;
+
+    if (b.setback) {
+      const upperH = (b.h - podiumH) * 0.36;
+      topW = b.w * 0.78;
+      topD = b.d * 0.78;
+      const upperShaft = new THREE.Mesh(
+        new THREE.BoxGeometry(topW, upperH, topD),
+        facadeMat
+      );
+      upperShaft.position.y = roofY + upperH / 2;
+      upperShaft.castShadow = true;
+      upperShaft.receiveShadow = true;
+      group.add(upperShaft);
+      roofY += upperH;
+    }
+
+    // 4. Rooftop Parapet Crown, Mechanical Penthouse, HVAC & RF Comms Mast
+    const crown = new THREE.Mesh(
+      new THREE.BoxGeometry(topW + 0.55, 0.7, topD + 0.55),
+      trimMetalMat
+    );
+    crown.position.y = roofY + 0.35;
+    group.add(crown);
+
+    const penthouse = new THREE.Mesh(
+      new THREE.BoxGeometry(topW * 0.42, 2.8, topD * 0.36),
+      darkStoneMat
+    );
+    penthouse.position.set(-topW * 0.12, roofY + 1.4, -topD * 0.1);
+    penthouse.castShadow = true;
+    group.add(penthouse);
+
+    const hvac = new THREE.Mesh(
+      new THREE.BoxGeometry(topW * 0.26, 1.6, topD * 0.24),
+      hvacMat
+    );
+    hvac.position.set(topW * 0.2, roofY + 0.8, topD * 0.18);
+    group.add(hvac);
+
+    if (b.hasSpire) {
+      const mast = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.08, 0.22, 11, 8),
+        trimMetalMat
+      );
+      mast.position.set(0, roofY + 7.5, 0);
+      group.add(mast);
+
+      // Telecom cross-arrays + red aviation beacon
+      const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.22, 8, 8), aviationRedMat);
+      beacon.position.set(0, roofY + 13.1, 0);
+      group.add(beacon);
+    }
+
+    scene.add(group);
 
     obstacles.push({
       id: `bldg-${idx}`,
-      minX: b.x - b.w / 2,
-      maxX: b.x + b.w / 2,
+      minX: b.x - b.w / 2 - 0.3,
+      maxX: b.x + b.w / 2 + 0.3,
       minY: 0,
       maxY: b.h,
-      minZ: b.z - b.d / 2,
-      maxZ: b.z + b.d / 2,
-      material: b.glass ? 'glass' : 'concrete',
-      attenuationDb: b.glass ? 18 : 22,
-      reflectivity: b.glass ? 0.85 : 0.45,
+      minZ: b.z - b.d / 2 - 0.3,
+      maxZ: b.z + b.d / 2 + 0.3,
+      material: isGlass ? 'glass' : 'concrete',
+      attenuationDb: isGlass ? 18 : 22,
+      reflectivity: isGlass ? 0.85 : 0.45,
     });
+  });
+
+  // Parked vehicles along the boulevard curb for realistic urban scale
+  const carColors = [0x1e293b, 0x334155, 0x7f1d1d, 0x1e3a5f, 0x475569];
+  const carSpots = [
+    { x: -8.2, z: 30, rot: 0 },
+    { x: 8.2, z: 18, rot: Math.PI },
+    { x: -8.2, z: -8, rot: 0 },
+    { x: 8.2, z: -24, rot: Math.PI },
+  ];
+  const wheelMat = new THREE.MeshStandardMaterial({ color: 0x111318, roughness: 0.9 });
+  const windshieldMat = new THREE.MeshStandardMaterial({
+    color: 0x172636,
+    metalness: 0.8,
+    roughness: 0.15,
+  });
+
+  carSpots.forEach((spot, idx) => {
+    const car = new THREE.Group();
+    car.position.set(spot.x, 0, spot.z);
+    car.rotation.y = spot.rot;
+
+    const bodyMat = new THREE.MeshStandardMaterial({
+      color: carColors[idx % carColors.length],
+      metalness: 0.65,
+      roughness: 0.32,
+    });
+    const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.72, 4.3), bodyMat);
+    chassis.position.y = 0.62;
+    chassis.castShadow = true;
+    car.add(chassis);
+
+    const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.62, 2.2), windshieldMat);
+    cabin.position.set(0, 1.24, -0.2);
+    cabin.castShadow = true;
+    car.add(cabin);
+
+    for (const wx of [-0.92, 0.92]) {
+      for (const wz of [-1.3, 1.3]) {
+        const wheel = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.32, 0.32, 0.22, 10),
+          wheelMat
+        );
+        wheel.rotation.z = Math.PI / 2;
+        wheel.position.set(wx, 0.32, wz);
+        car.add(wheel);
+      }
+    }
+    scene.add(car);
   });
 
   // Streetlamps with subtle warm pools along main avenue
